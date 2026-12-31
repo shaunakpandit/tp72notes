@@ -123,9 +123,13 @@ def main() -> None:
     )
     args = parser.parse_args()
     if args.list:
-        with tp7.mtp_session() as session:
-            for path, (_, size) in sorted(session.list_files().items()):
-                print(f"{size / 1e6:9.1f} MB  {path}")
+        try:
+            with tp7.mtp_session() as session:
+                files = session.list_files()
+        except tp7.DeviceError as error:
+            sys.exit(f"failed: {error}")
+        for path, (_, size) in sorted(files.items()):
+            print(f"{size / 1e6:9.1f} MB  {path}")
         return
     try:
         complete = run(load(args.config) if args.config else load(), args.device_path, set(args.force), args.dry_run)
