@@ -20,7 +20,7 @@ def by_speech_ratio(ratio: float, config: Config) -> Verdict:
 
 def by_transcript(transcript: str, config: Config) -> Verdict:
     """Resolves borderline cases with a cheap model if a key is configured, otherwise treats them as music."""
-    if not (config.openrouter_key_file and config.openrouter_key_file.exists()):
+    if not config.openrouter_key_file.exists():
         return Verdict.MUSIC
     answer = openrouter.ask(
         config.openrouter_key_file,

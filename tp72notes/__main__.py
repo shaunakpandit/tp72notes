@@ -1,122 +1,144 @@
 import argparse
-import difflib
-import shutil
-import subprocess
 import sys
+import traceback
+from functools import partial
 from itertools import groupby
 from pathlib import Path
 
-from . import device, notes, state
+from . import device, notes, state, tp7
 from .classify import Verdict
 from .config import Config, load
-from .todos import extract_todos
-from .transcribe import transcribe
+from .enrich import enrich
+from .transcribe import UnreadableAudio, load_model, transcribe
+
+PUSH_ATTEMPTS = 3
+
+Transcribed = list[tuple[device.Recording, str]]
 
 
-def notify(message: str) -> None:
-    print(message)
-    if shutil.which("notify-send"):
-        subprocess.run(["notify-send", "tp72notes", message], check=False, capture_output=True)
+def write_day(config: Config, recordings: Transcribed) -> None:
+    """Adds one day's transcripts, and any notes they call for, to the clone."""
+    day = recordings[0][0].recorded_at.date()
+    daily_path = f"{config.daily_dir}/{day.isoformat()}.md"
+    daily = config.clone / daily_path
+    content = daily.read_text() if daily.exists() else None
+    # Already there if a run pushed but was killed before it saved its state.
+    fresh = [
+        (recording.recorded_at.strftime("%H:%M"), text)
+        for recording, text in recordings
+        if not notes.has_transcript(content, text)
+    ]
+    if not fresh:
+        return
+    titles = notes.linkable_notes(config.clone, config.daily_dir)
+    details, new_notes = enrich(config, day.isoformat(), fresh, titles)
+    titles |= {note.path: note.title for note in new_notes}
+    for note in new_notes:
+        path = config.clone / note.path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(notes.stub(note, daily_path, day, [fresh[index][0] for index in note.sources], titles))
+    entries = [notes.Entry(time, text, detail) for (time, text), detail in zip(fresh, details, strict=True)]
+    daily.parent.mkdir(parents=True, exist_ok=True)
+    daily.write_text(notes.update_note(content, daily_path, day, entries, titles))
 
 
-def cache_copy(recording: device.Recording, cache_dir: Path) -> Path:
-    # Copy off the device first so unplugging mid-run doesn't break transcription.
-    target = cache_dir / recording.id.replace("/", "_")
-    if not target.exists():
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        # Download under a temporary name so an interrupted transfer isn't mistaken for a cached file.
-        partial = target.with_name(target.name + ".part")
-        partial.unlink(missing_ok=True)
-        device.fetch(recording, partial)
-        partial.rename(target)
-    return target
-
-
-def write_notes(config: Config, transcribed: list[tuple[device.Recording, str]], dry_run: bool) -> list[Path]:
-    by_day = groupby(sorted(transcribed, key=lambda pair: pair[0].recorded_at), key=lambda pair: pair[0].recorded_at.date())
-    changed = []
-    for day, pairs in by_day:
-        pairs = list(pairs)
-        path = config.notes_repo / config.daily_dir / f"{day.isoformat()}.md"
-        old = path.read_text() if path.exists() else None
-        new = notes.update_note(
-            old,
-            day,
-            [(recording.recorded_at.strftime("%H:%M"), text) for recording, text in pairs],
-            [todo for _, text in pairs for todo in extract_todos(text)],
-        )
-        if new == old:
-            continue
+def publish(config: Config, transcribed: Transcribed, dry_run: bool) -> None:
+    by_time = sorted(transcribed, key=lambda pair: pair[0].recorded_at)
+    days = [list(group) for _, group in groupby(by_time, key=lambda pair: pair[0].recorded_at.date())]
+    for attempt in range(1, PUSH_ATTEMPTS + 1):
+        notes.refresh_clone(config.clone, config.notes_url)
+        for recordings in days:
+            write_day(config, recordings)
+        if not notes.git(config.clone, "status", "--porcelain"):
+            return
         if dry_run:
-            sys.stdout.writelines(difflib.unified_diff((old or "").splitlines(True), new.splitlines(True), "a/" + path.name, "b/" + path.name))
-        else:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(new)
-        changed.append(path)
-    return changed
-
-
-def run(config: Config, device_path: Path | None, force: set[str], dry_run: bool) -> None:
-    if not dry_run:
-        notes.pull(config.notes_repo)
-    recordings = (
-        device.list_local(device_path, config.include, config.exclude)
-        if device_path
-        else device.list_mtp(config.include, config.exclude)
-    )
-    processed = state.load(config.state_path)
-    pending = [recording for recording in recordings if recording.id not in processed or recording.id in force]
-    cached = []
-    for recording in pending:
+            notes.git(config.clone, "add", "--all")
+            print(notes.git(config.clone, "diff", "--cached"))
+            return
+        names = ", ".join(recordings[0][0].recorded_at.date().isoformat() for recordings in days)
+        notes.commit(config.clone, f"voice notes: {names}")
         try:
-            cached.append((recording, cache_copy(recording, config.cache_dir)))
-        except RuntimeError as error:
-            # The TP-7 drops out of file transfer mode on its own; keep what was copied, the rest retries next run.
+            notes.git(config.clone, "push", "--quiet", "origin", "HEAD")
+            return
+        except RuntimeError as error:  # most likely someone pushed in between: redo it on top of theirs
+            if attempt == PUSH_ATTEMPTS:
+                raise
             print(error)
-            break
-    missed = len(pending) - len(cached)
 
-    results = [(recording, transcribe(path, config, force=recording.id in force)) for recording, path in cached]
-    for recording, result in results:
-        print(f"{result.verdict.value:6} {result.speech_ratio:.2f} {recording.id}" + (" (TP-7 clock unset, dated today)" if recording.clock_unset else ""))
 
-    transcribed = [(recording, result.text) for recording, result in results if result.verdict is Verdict.SPEECH and result.text]
-    changed = write_notes(config, transcribed, dry_run)
-    if changed and not dry_run:
-        notes.commit_and_push(
-            config.notes_repo,
-            changed,
-            "voice notes: " + ", ".join(path.stem for path in changed),
-        )
+def run(config: Config, device_path: Path | None, force: set[str], dry_run: bool) -> bool:
+    """Returns whether everything on the device was handled."""
+    processed = state.load(config.state_path)
+
+    def wanted(paths: list[str]) -> list[device.Recording]:
+        recordings = device.make_recordings(paths, config.include, config.exclude)
+        return [recording for recording in recordings if recording.id not in processed or recording.id in force]
+
+    copy = partial(device.copy_from_directory, device_path) if device_path else device.copy_from_tp7
+    # Everything is copied before the slow part, so the TP-7 can be unplugged once this line is printed.
+    recordings, missed = copy(config.cache_dir, wanted)
+    print(f"{len(recordings)} new recordings copied", flush=True)
+
+    transcribed, outcomes, unreadable = [], {}, 0
+    for recording in recordings:
+        try:
+            result = transcribe(
+                device.cache_path(recording, config.cache_dir), config, force=recording.is_memo or recording.id in force
+            )
+        except UnreadableAudio as error:
+            print(f"unreadable, trying again next time: {recording.id}: {error}", flush=True)
+            unreadable += 1
+            continue
+        undated = " (TP-7 clock not set, dated today)" if recording.clock_unset else ""
+        print(f"{result.verdict.value:6} {result.speech_ratio:.2f} {recording.id}{undated}", flush=True)
+        outcomes[recording.id] = {"verdict": result.verdict.value, "date": recording.recorded_at.date().isoformat()}
+        if result.text:
+            transcribed.append((recording, result.text))
+
+    load_model.cache_clear()  # over 1 GB, and --until-unplugged can keep this process around for days
+    if transcribed:
+        publish(config, transcribed, dry_run)
     if not dry_run:
-        state.save(config.state_path, processed | {
-            recording.id: {"verdict": result.verdict.value, "date": recording.recorded_at.date().isoformat()}
-            for recording, result in results
-        })
-    undated = sum(recording.clock_unset for recording, _ in transcribed)
-    skipped = [recording.id for recording, result in results if result.verdict is Verdict.MUSIC]
-    notify(
-        f"{len(transcribed)} transcribed, {len(skipped)} skipped as music"
-        + (f" ({', '.join(skipped)})" if skipped else "")
-        + (f"; updated {', '.join(path.stem for path in changed)}" if changed else "")
-        + (f"; {missed} not copied (TP-7 left file transfer mode), retrying next time" if missed else "")
-        + (f"; {undated} had no date (set the TP-7 clock) and went into today's note" if undated else "")
-    )
+        state.save(config.state_path, processed | outcomes)
+        # The originals stay on the TP-7.
+        for recording in recordings:
+            device.cache_path(recording, config.cache_dir).unlink()
+    skipped = sum(outcome["verdict"] == Verdict.MUSIC.value for outcome in outcomes.values())
+    print(f"done: {len(transcribed)} transcribed, {skipped} skipped as music, {len(missed) + unreadable} left for next time")
+    return not missed
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(prog="tp72notes", description="Transcribe TP-7 voice notes into daily notes.")
-    parser.add_argument("--dry-run", action="store_true", help="print note diffs; don't write, commit or record state")
+    parser = argparse.ArgumentParser(prog="tp72notes", description="Turn TP-7 voice notes into linked daily notes.")
+    parser.add_argument("--list", action="store_true", help="switch the TP-7 to MTP mode, list its files and stop")
+    parser.add_argument("--dry-run", action="store_true", help="print the change to the notes; don't push or record state")
     parser.add_argument("--device-path", type=Path, help="read recordings from this directory instead of the TP-7")
     parser.add_argument("--force", action="append", default=[], metavar="ID", help="reprocess ID and treat it as speech")
     parser.add_argument("--config", type=Path, help="config file path")
+    parser.add_argument(
+        "--until-unplugged",
+        action="store_true",
+        help="afterwards, wait for the TP-7 to be unplugged (for the plug-in service: the TP-7 reconnects by itself when"
+        " it leaves MTP mode, which would otherwise start another run)",
+    )
     args = parser.parse_args()
-    config = load(args.config) if args.config else load()
+    if args.list:
+        with tp7.mtp_session() as session:
+            for path, (_, size) in sorted(session.list_files().items()):
+                print(f"{size / 1e6:9.1f} MB  {path}")
+        return
     try:
-        run(config, args.device_path, set(args.force), args.dry_run)
-    except Exception as error:
-        notify(f"failed: {error}")
-        raise
+        complete = run(load(args.config) if args.config else load(), args.device_path, set(args.force), args.dry_run)
+    except (tp7.DeviceError, RuntimeError) as error:
+        print(f"failed: {error}", file=sys.stderr, flush=True)
+        complete = False
+    except Exception:  # reported now rather than when the TP-7 is unplugged
+        traceback.print_exc()
+        complete = False
+    finally:
+        if args.until_unplugged:
+            tp7.wait_until_unplugged()
+    sys.exit(0 if complete else 1)
 
 
 if __name__ == "__main__":

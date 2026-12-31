@@ -1,34 +1,53 @@
-# TP7 to notes 
+# TP-7 to notes
 
-## goal
+Record voice notes on a Teenage Engineering TP-7 through the day, plug it into thoth, and they turn up in the notes repo:
 
-- plug tp7 by teenage engineering into thoth via usb
-- automatically transcribe all voices notes for current day into text. 
-- add these to daily notes in notes repo (will need to pull down repo on this machine)
-- keep track of ported days, backfill when needed (havent plugged in for a while)
-- when translating, phrases starting with todo, should be flagged for vreating a potential checklist item for 
-- commit changes and push to repo 
-- if needed, openrouter api key can be given for tasks better suited by ai. these tasks shouod he runnable on cheap models or even a descision model. ideally speach to text can be done locally? this coild become expensive 
+- **Transcripts** in that day's `daily/YYYY-MM-DD.md` under `## Voice notes`, word for word, transcribed locally. Days you didn't plug in are backfilled.
+- **Tasks** you mention become checkboxes under `## Todo`; the notes repo's hook collects them into `todo.md`.
+- **Links** to existing notes on the same subject.
+- **New notes** for ideas that deserve their own, filed by the conventions in the notes repo's `CLAUDE.md` and linked both ways.
 
+It works whichever USB mode the TP-7 is in, and never deletes anything from it.
 
-## usage
+## Setup on NixOS
+
+```nix
+imports = [ tp72notes.nixosModules.default ];
+services.tp72notes = { enable = true; user = "hugh"; };
+```
+
+The user needs an SSH key without a passphrase that can push to the notes repo, and an [OpenRouter](https://openrouter.ai) key in `~/.config/openrouter/api_key`. Without the key you still get transcripts, and sentences starting with "todo" become tasks.
+
+Watch a run with `journalctl -fu tp72notes`. Once it prints "copied" the TP-7 can be unplugged. Leave it unplugged for 20 seconds before plugging it in again, or the reconnect is taken for a USB mode change.
+
+## By hand
+
+```sh
+tp72notes --list        # what's on the TP-7; a quick check that switching modes works
+tp72notes --dry-run     # print the change to the notes without pushing it
+tp72notes --force ID    # redo a recording that was skipped as music, e.g. recordings/2026-11-14_190821_000.wav
+```
+
+Optional `~/.config/tp72notes/config.toml`; every key is in [config.py](tp72notes/config.py):
+
+```toml
+model = "large-v3-turbo"        # faster-whisper model
+exclude = []                    # e.g. "library/**"
+speech_ratio_threshold = 0.3    # below this a recording is music; anything in the TP-7's memo folder is always speech
+openrouter_model = "anthropic/claude-haiku-5.5"
+```
+
+## How it works
+
+- **USB mode** ([tp7.py](tp72notes/tp7.py)). In normal mode the TP-7 is an audio and MIDI device with no file access. A SysEx message switches it to MTP. It leaves MTP when a session closes, and opening a session per file (as `mtp-getfile` does) knocks it out early, so everything is copied in one session. If it still drops out, it is switched back and the copy resumes. The handshake was worked out by [totocaster/tp7](https://github.com/totocaster/tp7).
+- **One run per plug-in.** Each mode change looks like a new USB device, so the service stays up until the TP-7 is really unplugged.
+- **Notes repo.** It uses its own clone in `~/.cache/tp72notes/notes`, reset to the remote on every run, so it never touches a clone you edit. A recording counts as done only after the push succeeds.
+- **What leaves the machine.** Audio stays local. Transcripts, note paths and titles, and the notes repo's `CLAUDE.md` go to OpenRouter.
+
+## Development
 
 ```sh
 nix develop
-python -m unittest                                   # tests
-python -m tp72notes --dry-run --device-path ~/tp7    # preview against copied files
-python -m tp72notes                                  # read TP-7 over MTP, transcribe, commit, push
+python -m unittest
+python -m tp72notes --dry-run --device-path ~/tp7    # use copied files instead of the TP-7
 ```
-
-Optional `~/.config/tp72notes/config.toml` (all keys optional):
-
-```toml
-notes_repo = "~/notes"
-model = "small"                 # faster-whisper model
-include = ["**/*.wav"]
-exclude = []                    # e.g. a music folder on the TP-7
-speech_ratio_threshold = 0.3    # below this (minus margin) = music
-openrouter_key_file = "~/.config/tp72notes/openrouter-key"
-```
-
-NixOS: import `nixosModules.default` and set `services.tp72notes.enable = true;` to run on plug-in.
