@@ -1,3 +1,4 @@
+import ctypes
 import json
 import os
 import subprocess
@@ -156,6 +157,22 @@ class SwitchTest(unittest.TestCase):
         self.addCleanup(os.close, writing)
         os.write(writing, bytes.fromhex("903c40" "f07e19060200f7" "f8f00020fe761940200504f800f7"))
         self.assertEqual(tp7.read_sysex(reading, bytes.fromhex("f0002076")).hex(), "f000207619402005" "0400")
+
+
+class ListFilesTest(unittest.TestCase):
+    def test_does_not_read_entries_after_libmtp_frees_them(self):
+        entries = [tp7.MtpFile(item_id=index, filename=b"%d.wav" % index, filesize=1, filetype=1) for index in range(3)]
+        for entry, following in zip(entries, entries[1:]):
+            entry.next = ctypes.pointer(following)
+
+        class Library:
+            LIBMTP_Clear_Errorstack = LIBMTP_Get_Errorstack = staticmethod(lambda handle: None)
+            LIBMTP_Get_Files_And_Folders = staticmethod(lambda *_: ctypes.pointer(entries[0]))
+            # What freeing may do: other data takes the entry's place. Zeroes end the list early instead of crashing.
+            LIBMTP_destroy_file_t = staticmethod(lambda entry: ctypes.memset(entry, 0, ctypes.sizeof(tp7.MtpFile)))
+
+        files = tp7.Session(Library(), None).list_folder(1, tp7.ROOT, "")
+        self.assertEqual(list(files), ["0.wav", "1.wav", "2.wav"])
 
 
 class CopyTest(unittest.TestCase):

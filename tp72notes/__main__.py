@@ -1,4 +1,5 @@
 import argparse
+import faulthandler
 import sys
 import traceback
 from functools import partial
@@ -109,6 +110,7 @@ def run(config: Config, device_path: Path | None, force: set[str], dry_run: bool
 
 
 def main() -> None:
+    faulthandler.enable()  # a crash inside libmtp then says which call it was in
     parser = argparse.ArgumentParser(prog="tp72notes", description="Turn TP-7 voice notes into linked daily notes.")
     parser.add_argument("--list", action="store_true", help="switch the TP-7 to MTP mode, list its files and stop")
     parser.add_argument("--dry-run", action="store_true", help="print the change to the notes; don't push or record state")

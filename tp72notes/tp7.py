@@ -277,7 +277,8 @@ class Session:
                 folders[path] = item.item_id
             else:
                 files[path] = (item.item_id, item.filesize)
-            following = item.next
+            # item.next is a view into the entry, not a copy: without the cast it would be read after the entry is freed.
+            following = ctypes.cast(item.next, POINTER(MtpFile))
             self.library.LIBMTP_destroy_file_t(entry)
             entry = following
         for path, item_id in folders.items():
