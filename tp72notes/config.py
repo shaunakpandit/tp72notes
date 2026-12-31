@@ -7,21 +7,25 @@ CONFIG_PATH = Path.home() / ".config/tp72notes/config.toml"
 
 @dataclass(frozen=True)
 class Config:
-    notes_repo: Path = Path.home() / "notes"
+    notes_url: str = "git@github.com:shaunakpandit/notes.git"
     daily_dir: str = "daily"
-    model: str = "small"
+    model: str = "large-v3-turbo"  # small is 3x faster but mishears names and technical words
     language: str | None = "en"
     include: tuple[str, ...] = ("**/*.wav",)
     exclude: tuple[str, ...] = ()
-    speech_ratio_threshold: float = 0.3
-    borderline_margin: float = 0.1
+    speech_ratio_threshold: float = 0.4  # with less talking than this, the transcript decides whether it's music
     state_path: Path = Path.home() / ".local/state/tp72notes/processed.json"
     cache_dir: Path = Path.home() / ".cache/tp72notes"
-    openrouter_key_file: Path | None = None
-    openrouter_model: str = "meta-llama/llama-3.1-8b-instruct"
+    openrouter_key_file: Path = Path.home() / ".config/openrouter/api_key"
+    openrouter_model: str = "anthropic/claude-haiku-5.5"
+
+    @property
+    def clone(self) -> Path:
+        """This tool's own clone of the notes repo. It is reset to the remote on every run, so never point it at a clone people edit."""
+        return self.cache_dir / "notes"
 
 
-PATH_FIELDS = {"notes_repo", "state_path", "cache_dir", "openrouter_key_file"}
+PATH_FIELDS = {"state_path", "cache_dir", "openrouter_key_file"}
 TUPLE_FIELDS = {"include", "exclude"}
 
 

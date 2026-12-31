@@ -1,7 +1,7 @@
 [project]
 name = "tp72notes"
-version = "0.1.0"
-description = "Transcribe TP-7 voice notes into daily markdown notes"
+version = "0.2.0"
+description = "Turn TP-7 voice notes into linked daily markdown notes"
 requires-python = ">=3.13"
 dependencies = ["faster-whisper"]
 
