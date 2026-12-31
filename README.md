@@ -32,8 +32,8 @@ Optional `~/.config/tp72notes/config.toml`; every key is in [config.py](tp72note
 
 ```toml
 model = "large-v3-turbo"        # faster-whisper model
-exclude = []                    # e.g. "library/**"
-speech_ratio_threshold = 0.3    # below this a recording is music; anything in the TP-7's memo folder is always speech
+exclude = []                    # e.g. ["recordings/1980-*"] to skip recordings made before the clock was set
+speech_ratio_threshold = 0.4    # with a lower share of talking, the model decides from the transcript if it's music
 openrouter_model = "anthropic/claude-haiku-5.5"
 ```
 

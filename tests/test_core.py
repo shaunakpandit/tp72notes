@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tp72notes import __main__, device, enrich, notes, state, tp7
-from tp72notes.classify import Verdict, by_speech_ratio
+from tp72notes.classify import Verdict, by_speech, by_transcript
 from tp72notes.config import Config
 from tp72notes.enrich import Details, NewNote
 from tp72notes.notes import Entry
@@ -116,11 +116,22 @@ class EnrichTest(unittest.TestCase):
 
 
 class ClassifyTest(unittest.TestCase):
-    def test_thresholds(self):
-        config = Config()
-        self.assertEqual(by_speech_ratio(0.05, config), Verdict.MUSIC)
-        self.assertEqual(by_speech_ratio(0.3, config), Verdict.BORDERLINE)
-        self.assertEqual(by_speech_ratio(0.8, config), Verdict.SPEECH)
+    def test_only_recordings_without_speech_are_music_outright(self):
+        self.assertEqual(by_speech(0.2, 60, Config()), Verdict.MUSIC)
+        self.assertEqual(by_speech(8, 60, Config()), Verdict.BORDERLINE)
+        self.assertEqual(by_speech(48, 60, Config()), Verdict.SPEECH)
+        self.assertEqual(by_speech(0, 0, Config()), Verdict.MUSIC)
+
+    def test_unclear_recordings_are_kept_unless_the_model_says_music(self):
+        with tempfile.TemporaryDirectory() as directory:
+            key = Path(directory) / "key"
+            config = replace(Config(), openrouter_key_file=key)
+            self.assertEqual(by_transcript("Some thought.", config), Verdict.SPEECH)
+            key.write_text("k")
+            with patch("tp72notes.openrouter.ask", side_effect=OSError("offline")):
+                self.assertEqual(by_transcript("Some thought.", config), Verdict.SPEECH)
+            with patch("tp72notes.openrouter.ask", return_value="MUSIC"):
+                self.assertEqual(by_transcript("La la la.", config), Verdict.MUSIC)
 
 
 class FilesTest(unittest.TestCase):

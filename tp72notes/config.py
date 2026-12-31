@@ -13,8 +13,7 @@ class Config:
     language: str | None = "en"
     include: tuple[str, ...] = ("**/*.wav",)
     exclude: tuple[str, ...] = ()
-    speech_ratio_threshold: float = 0.3
-    borderline_margin: float = 0.1
+    speech_ratio_threshold: float = 0.4  # with less talking than this, the transcript decides whether it's music
     state_path: Path = Path.home() / ".local/state/tp72notes/processed.json"
     cache_dir: Path = Path.home() / ".cache/tp72notes"
     openrouter_key_file: Path = Path.home() / ".config/openrouter/api_key"

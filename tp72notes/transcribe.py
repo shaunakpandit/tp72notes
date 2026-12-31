@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 
-from .classify import Verdict, by_speech_ratio, by_transcript
+from .classify import Verdict, by_speech, by_transcript
 from .config import Config
 
 
@@ -36,10 +36,10 @@ def transcribe(path: Path, config: Config, force: bool = False) -> Result:
 
 
 def transcribe_audio(path: Path, config: Config, force: bool) -> Result:
-    # VAD runs before the segment generator is consumed, so music is rejected without decoding it.
+    # VAD runs before the segment generator is consumed, so a recording without speech is rejected without decoding it.
     segments, info = load_model(config.model).transcribe(str(path), language=config.language, vad_filter=True)
     ratio = info.duration_after_vad / info.duration if info.duration else 0.0
-    verdict = Verdict.SPEECH if force else by_speech_ratio(ratio, config)
+    verdict = Verdict.SPEECH if force else by_speech(info.duration_after_vad, info.duration, config)
     if verdict is Verdict.MUSIC:
         return Result(verdict, ratio)
     text = " ".join(segment.text.strip() for segment in segments).strip()
